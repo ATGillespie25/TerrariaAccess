@@ -34,7 +34,9 @@ public sealed partial class GuidanceSystem
 
     private static int _nextPingUpdateFrame = -1;
     private static bool _arrivalAnnounced;
-    private static SoundEffect? _waypointTone;
+    private static SoundEffect? _waypointToneSine;
+    private static SoundEffect? _waypointToneAlt;
+    private static Services.WaveformType _lastAltWaveformType;
     private static readonly List<SoundEffectInstance> ActiveWaypointInstances = new();
     private static UIVirtualKeyboard? _activeKeyboard;
     private static InputSnapshot? _inputSnapshot;

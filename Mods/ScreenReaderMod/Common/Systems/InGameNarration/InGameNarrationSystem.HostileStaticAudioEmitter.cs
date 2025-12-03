@@ -31,7 +31,9 @@ public sealed partial class InGameNarrationSystem
         private static readonly float[] HostileTonePartials = { 1.24f, 1.5f };
         private static readonly ToneEnvelope HostileToneEnvelope = new(attackFraction: 0.12f, releaseFraction: 0.55f, applyHannWindow: true);
 
-        private static SoundEffect? s_hostileTone;
+        private static SoundEffect? s_hostileToneSine;
+        private static SoundEffect? s_hostileToneAlt;
+        private static WaveformType s_lastAltWaveformType;
 
         private readonly List<HostileCandidate> _candidates = new();
         private readonly Dictionary<int, long> _nextPingFrame = new();
@@ -116,8 +118,10 @@ public sealed partial class InGameNarrationSystem
 
         public static void DisposeStaticResources()
         {
-            s_hostileTone?.Dispose();
-            s_hostileTone = null;
+            s_hostileToneSine?.Dispose();
+            s_hostileToneSine = null;
+            s_hostileToneAlt?.Dispose();
+            s_hostileToneAlt = null;
         }
 
         private void RebuildCandidates(Player listener)
@@ -192,15 +196,16 @@ public sealed partial class InGameNarrationSystem
 
         private void PlayStaticCue(Vector2 listenerCenter, HostileCandidate candidate, bool isPrimaryCue)
         {
-            SoundEffect tone = EnsureHostileTone();
+            Vector2 offset = candidate.WorldPosition - listenerCenter;
+            float pan = MathHelper.Clamp(offset.X / PanScalePixels, -1f, 1f);
+            float pitch = MathHelper.Clamp(-offset.Y / PitchScalePixels, -0.8f, 0.8f);
+
+            WaveformType waveform = HearingModeHelper.GetWaveformForPan(pan);
+            SoundEffect tone = EnsureHostileTone(waveform);
             if (tone.IsDisposed)
             {
                 return;
             }
-
-            Vector2 offset = candidate.WorldPosition - listenerCenter;
-            float pan = MathHelper.Clamp(offset.X / PanScalePixels, -1f, 1f);
-            float pitch = MathHelper.Clamp(-offset.Y / PitchScalePixels, -0.8f, 0.8f);
 
             float distanceReference = Math.Max(1f, VolumeDistanceReferenceTiles);
             float distanceFactor = 1f / (1f + (candidate.DistanceTiles / distanceReference));
@@ -309,22 +314,42 @@ public sealed partial class InGameNarrationSystem
             _liveInstances.Clear();
         }
 
-        private static SoundEffect EnsureHostileTone()
+        private static SoundEffect EnsureHostileTone(WaveformType waveform)
         {
-            if (s_hostileTone is { IsDisposed: false })
+            if (waveform == WaveformType.Sine)
             {
-                return s_hostileTone;
+                if (s_hostileToneSine is { IsDisposed: false })
+                {
+                    return s_hostileToneSine;
+                }
+
+                s_hostileToneSine?.Dispose();
+                s_hostileToneSine = CreateHostileTone(WaveformType.Sine);
+                return s_hostileToneSine;
             }
 
-            s_hostileTone?.Dispose();
-            s_hostileTone = SynthesizedSoundFactory.CreateAdditiveTone(
+            // For alternate waveforms, check if the waveform type changed
+            if (s_hostileToneAlt is { IsDisposed: false } && s_lastAltWaveformType == waveform)
+            {
+                return s_hostileToneAlt;
+            }
+
+            s_hostileToneAlt?.Dispose();
+            s_hostileToneAlt = CreateHostileTone(waveform);
+            s_lastAltWaveformType = waveform;
+            return s_hostileToneAlt;
+        }
+
+        private static SoundEffect CreateHostileTone(WaveformType waveform)
+        {
+            return SynthesizedSoundFactory.CreateAdditiveTone(
                 fundamentalFrequency: 360f,
                 partialMultipliers: HostileTonePartials,
                 envelope: HostileToneEnvelope,
                 durationSeconds: HostileToneDurationSeconds,
+                waveform: waveform,
                 outputGain: HostileToneGain,
                 partialFalloff: 0.75f);
-            return s_hostileTone;
         }
 
         private readonly record struct HostileCandidate(

@@ -50,7 +50,8 @@ public sealed partial class GuidanceSystem
             float distanceFactor = 1f / (1f + (distanceTiles / Math.Max(1f, DistanceReferenceTiles)));
             float volume = MathHelper.Clamp(MinVolume + distanceFactor * 0.85f, 0f, 1f) * Main.soundVolume;
 
-            SoundEffect tone = EnsureWaypointTone();
+            WaveformType waveform = HearingModeHelper.GetWaveformForPan(pan);
+            SoundEffect tone = EnsureWaypointTone(waveform);
             SoundEffectInstance instance = tone.CreateInstance();
             instance.IsLooped = false;
             instance.Pan = pan;
@@ -74,24 +75,39 @@ public sealed partial class GuidanceSystem
         }
     }
 
-    private static SoundEffect EnsureWaypointTone()
+    private static SoundEffect EnsureWaypointTone(WaveformType waveform)
     {
-        if (_waypointTone is { IsDisposed: false })
+        if (waveform == WaveformType.Sine)
         {
-            return _waypointTone;
+            if (_waypointToneSine is { IsDisposed: false })
+            {
+                return _waypointToneSine;
+            }
+
+            _waypointToneSine?.Dispose();
+            _waypointToneSine = CreateWaypointTone(WaveformType.Sine);
+            return _waypointToneSine;
         }
 
-        _waypointTone?.Dispose();
-        _waypointTone = CreateWaypointTone();
-        return _waypointTone;
+        // For alternate waveforms, check if the waveform type changed
+        if (_waypointToneAlt is { IsDisposed: false } && _lastAltWaveformType == waveform)
+        {
+            return _waypointToneAlt;
+        }
+
+        _waypointToneAlt?.Dispose();
+        _waypointToneAlt = CreateWaypointTone(waveform);
+        _lastAltWaveformType = waveform;
+        return _waypointToneAlt;
     }
 
-    private static SoundEffect CreateWaypointTone()
+    private static SoundEffect CreateWaypointTone(WaveformType waveform)
     {
-        return SynthesizedSoundFactory.CreateSineTone(
+        return SynthesizedSoundFactory.CreateTone(
             frequency: 720f,
             durationSeconds: 0.13f,
             envelope: SynthesizedSoundFactory.ToneEnvelopes.WaypointPulse,
+            waveform: waveform,
             gain: 0.75f);
     }
 
@@ -128,14 +144,24 @@ public sealed partial class GuidanceSystem
 
         ActiveWaypointInstances.Clear();
 
-        if (_waypointTone is not null)
+        if (_waypointToneSine is not null)
         {
-            if (!_waypointTone.IsDisposed)
+            if (!_waypointToneSine.IsDisposed)
             {
-                _waypointTone.Dispose();
+                _waypointToneSine.Dispose();
             }
 
-            _waypointTone = null;
+            _waypointToneSine = null;
+        }
+
+        if (_waypointToneAlt is not null)
+        {
+            if (!_waypointToneAlt.IsDisposed)
+            {
+                _waypointToneAlt.Dispose();
+            }
+
+            _waypointToneAlt = null;
         }
     }
 

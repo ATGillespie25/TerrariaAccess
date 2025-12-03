@@ -22,7 +22,8 @@ public sealed partial class InGameNarrationSystem
         private const float SecondaryCueVolumeScale = 0.25f;
         private const float SelectedTargetMatchToleranceTiles = 6f;
 
-        private static readonly Dictionary<string, SoundEffect> ToneCache = new();
+        private static readonly Dictionary<(string ProfileId, WaveformType Waveform), SoundEffect> ToneCache = new();
+        private static WaveformType s_lastAltWaveformType;
 
         private readonly List<WorldInteractableSource> _sources = new();
         private readonly List<Candidate> _candidateBuffer = new();
@@ -269,9 +270,9 @@ public sealed partial class InGameNarrationSystem
 
         public static void DisposeStaticResources()
         {
-            foreach ((string key, SoundEffect tone) in ToneCache)
+            foreach (var entry in ToneCache)
             {
-                tone.Dispose();
+                entry.Value.Dispose();
             }
 
             ToneCache.Clear();
@@ -445,7 +446,8 @@ public sealed partial class InGameNarrationSystem
                 return;
             }
 
-            SoundEffect tone = EnsureTone(profile);
+            WaveformType waveform = HearingModeHelper.GetWaveformForPan(pan);
+            SoundEffect tone = EnsureTone(profile, waveform);
             SoundEffectInstance instance = tone.CreateInstance();
             instance.IsLooped = false;
             instance.Pitch = pitch;
@@ -510,9 +512,18 @@ public sealed partial class InGameNarrationSystem
             return (int)target;
         }
 
-        private static SoundEffect EnsureTone(InteractableCueProfile profile)
+        private static SoundEffect EnsureTone(InteractableCueProfile profile, WaveformType waveform)
         {
-            if (ToneCache.TryGetValue(profile.Id, out SoundEffect? cached) && cached is { IsDisposed: false })
+            var cacheKey = (profile.Id, waveform);
+
+            // Check if the alternate waveform type changed (invalidate alt cache entries)
+            if (waveform != WaveformType.Sine && waveform != s_lastAltWaveformType)
+            {
+                InvalidateAlternateWaveformCache();
+                s_lastAltWaveformType = waveform;
+            }
+
+            if (ToneCache.TryGetValue(cacheKey, out SoundEffect? cached) && cached is { IsDisposed: false })
             {
                 return cached;
             }
@@ -523,10 +534,32 @@ public sealed partial class InGameNarrationSystem
                 profile.PartialMultipliers,
                 profile.Envelope,
                 profile.DurationSeconds,
+                waveform,
                 profile.BaseGain);
 
-            ToneCache[profile.Id] = created;
+            ToneCache[cacheKey] = created;
             return created;
+        }
+
+        private static void InvalidateAlternateWaveformCache()
+        {
+            var keysToRemove = new List<(string, WaveformType)>();
+            foreach (var key in ToneCache.Keys)
+            {
+                if (key.Waveform != WaveformType.Sine)
+                {
+                    keysToRemove.Add(key);
+                }
+            }
+
+            foreach (var key in keysToRemove)
+            {
+                if (ToneCache.TryGetValue(key, out SoundEffect? tone))
+                {
+                    tone.Dispose();
+                    ToneCache.Remove(key);
+                }
+            }
         }
 
         private void RegisterSource(WorldInteractableSource source)
