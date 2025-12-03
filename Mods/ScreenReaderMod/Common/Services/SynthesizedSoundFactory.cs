@@ -4,9 +4,57 @@ using Microsoft.Xna.Framework.Audio;
 
 namespace ScreenReaderMod.Common.Services;
 
+/// <summary>
+/// Waveform types for synthesized audio.
+/// </summary>
+public enum WaveformType
+{
+    Sine,
+    Square,
+    Triangle,
+    Sawtooth
+}
+
 internal static class SynthesizedSoundFactory
 {
     private const int DefaultSampleRate = 44100;
+
+    /// <summary>
+    /// Gets the waveform generator function for the specified waveform type.
+    /// The returned function takes (time, frequency) and returns a sample value from -1 to 1.
+    /// </summary>
+    public static Func<float, float, float> GetWaveformGenerator(WaveformType waveform)
+    {
+        return waveform switch
+        {
+            WaveformType.Square => GenerateSquare,
+            WaveformType.Triangle => GenerateTriangle,
+            WaveformType.Sawtooth => GenerateSawtooth,
+            _ => GenerateSine
+        };
+    }
+
+    private static float GenerateSine(float time, float frequency)
+        => MathF.Sin(MathHelper.TwoPi * frequency * time);
+
+    private static float GenerateSquare(float time, float frequency)
+        => MathF.Sin(MathHelper.TwoPi * frequency * time) >= 0f ? 1f : -1f;
+
+    private static float GenerateTriangle(float time, float frequency)
+    {
+        float phase = (frequency * time) % 1f;
+        if (phase < 0f) phase += 1f;
+        return phase < 0.5f
+            ? 4f * phase - 1f
+            : 3f - 4f * phase;
+    }
+
+    private static float GenerateSawtooth(float time, float frequency)
+    {
+        float phase = (frequency * time) % 1f;
+        if (phase < 0f) phase += 1f;
+        return 2f * phase - 1f;
+    }
 
     public static class ToneEnvelopes
     {
@@ -22,7 +70,22 @@ internal static class SynthesizedSoundFactory
         float gain = 1f,
         int sampleRate = DefaultSampleRate)
     {
-        return CreateTone(sampleRate, durationSeconds, envelope, gain, time => MathF.Sin(MathHelper.TwoPi * frequency * time));
+        return CreateTone(frequency, durationSeconds, envelope, WaveformType.Sine, gain, sampleRate);
+    }
+
+    /// <summary>
+    /// Creates a tone with the specified waveform type.
+    /// </summary>
+    public static SoundEffect CreateTone(
+        float frequency,
+        float durationSeconds,
+        ToneEnvelope envelope,
+        WaveformType waveform,
+        float gain = 1f,
+        int sampleRate = DefaultSampleRate)
+    {
+        var generator = GetWaveformGenerator(waveform);
+        return CreateToneInternal(sampleRate, durationSeconds, envelope, gain, time => generator(time, frequency));
     }
 
     public static SoundEffect CreateAdditiveTone(
@@ -34,21 +97,38 @@ internal static class SynthesizedSoundFactory
         float partialFalloff = 0.6f,
         int sampleRate = DefaultSampleRate)
     {
-        float[] partials = partialMultipliers?.Length > 0 ? partialMultipliers : Array.Empty<float>();
+        return CreateAdditiveTone(fundamentalFrequency, partialMultipliers, envelope, durationSeconds, WaveformType.Sine, outputGain, partialFalloff, sampleRate);
+    }
 
-        return CreateTone(
+    /// <summary>
+    /// Creates an additive tone with the specified waveform type for the fundamental and partials.
+    /// </summary>
+    public static SoundEffect CreateAdditiveTone(
+        float fundamentalFrequency,
+        float[] partialMultipliers,
+        ToneEnvelope envelope,
+        float durationSeconds,
+        WaveformType waveform,
+        float outputGain = 0.35f,
+        float partialFalloff = 0.6f,
+        int sampleRate = DefaultSampleRate)
+    {
+        float[] partials = partialMultipliers?.Length > 0 ? partialMultipliers : Array.Empty<float>();
+        var generator = GetWaveformGenerator(waveform);
+
+        return CreateToneInternal(
             sampleRate,
             durationSeconds,
             envelope,
             outputGain,
             time =>
             {
-                float sample = MathF.Sin(MathHelper.TwoPi * fundamentalFrequency * time);
+                float sample = generator(time, fundamentalFrequency);
                 for (int i = 0; i < partials.Length; i++)
                 {
                     float multiplier = partials[i];
                     float amplitude = partialFalloff / (i + 1f);
-                    sample += MathF.Sin(MathHelper.TwoPi * fundamentalFrequency * multiplier * time) * amplitude;
+                    sample += generator(time, fundamentalFrequency * multiplier) * amplitude;
                 }
 
                 return sample;
@@ -82,7 +162,7 @@ internal static class SynthesizedSoundFactory
         return new SoundEffect(buffer, sampleRate, AudioChannels.Mono);
     }
 
-    private static SoundEffect CreateTone(
+    private static SoundEffect CreateToneInternal(
         int sampleRate,
         float durationSeconds,
         ToneEnvelope envelope,
