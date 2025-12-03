@@ -120,6 +120,38 @@ Mods: {
 			WaypointCreate.DisplayName: Create Waypoint
 			GuidanceTeleport.DisplayName: Teleport to Guidance Target
 		}
+
+		Configs: {
+			HearingLossConfig: {
+				DisplayName: Hearing Loss Assistance
+
+				Headers: {
+					HearingLossHeader: Unilateral Hearing Loss Settings
+				}
+
+				AffectedEar: {
+					Label: Affected Ear
+					Tooltip: Select which ear has hearing loss. Sounds on this side will use an alternate waveform for easier direction detection.
+				}
+
+				Waveform: {
+					Label: Alternate Waveform
+					Tooltip: The waveform to use for sounds on the affected ear side. Different waveforms have distinct timbres.
+				}
+			}
+		}
+
+		AffectedEar: {
+			None: None (disabled)
+			Left: Left ear
+			Right: Right ear
+		}
+
+		AlternateWaveform: {
+			Square: Square wave
+			Triangle: Triangle wave
+			Sawtooth: Sawtooth wave
+		}
 	}
 }
 
