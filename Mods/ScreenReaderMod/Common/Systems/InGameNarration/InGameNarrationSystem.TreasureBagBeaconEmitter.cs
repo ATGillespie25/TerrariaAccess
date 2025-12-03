@@ -44,9 +44,12 @@ public sealed partial class InGameNarrationSystem
         private const int CyclesPerBuffer = 64;
 
         private readonly Dictionary<int, SoundEffectInstance> _activeInstances = new();
+        private readonly Dictionary<int, int> _instancePanSign = new(); // Track pan sign per item (negative=-1, center=0, positive=1)
         private readonly HashSet<int> _currentFrameIndices = new();
         private readonly List<int> _staleIndices = new();
-        private static SoundEffect? _treasureBagTone;
+        private static SoundEffect? _treasureBagToneSine;
+        private static SoundEffect? _treasureBagToneAlt;
+        private static WaveformType _lastAltWaveformType;
 
         public void Update(Player player)
         {
@@ -119,19 +122,41 @@ public sealed partial class InGameNarrationSystem
 
         public static void DisposeStaticResources()
         {
-            _treasureBagTone?.Dispose();
-            _treasureBagTone = null;
+            _treasureBagToneSine?.Dispose();
+            _treasureBagToneSine = null;
+            _treasureBagToneAlt?.Dispose();
+            _treasureBagToneAlt = null;
         }
 
         private void EmitOrUpdateInstance(int itemIndex, Vector2 bagCenter, Vector2 playerCenter)
         {
             try
             {
-                SoundEffectInstance instance = EnsureInstance(itemIndex);
-
                 Vector2 offset = bagCenter - playerCenter;
                 float pitch = MathHelper.Clamp(-offset.Y / PitchScale, -0.6f, 0.6f);
                 float pan = MathHelper.Clamp(offset.X / PanScalePixels, -1f, 1f);
+
+                // Check if pan sign changed (need to recreate with different waveform)
+                int newPanSign = pan < -0.05f ? -1 : (pan > 0.05f ? 1 : 0);
+                bool panSignChanged = false;
+                if (HearingModeHelper.IsEnabled && _instancePanSign.TryGetValue(itemIndex, out int oldPanSign))
+                {
+                    // Only consider a change if both old and new are on opposite sides (not center)
+                    panSignChanged = oldPanSign != 0 && newPanSign != 0 && oldPanSign != newPanSign;
+                }
+
+                if (panSignChanged)
+                {
+                    // Stop the old instance and recreate with new waveform
+                    if (_activeInstances.TryGetValue(itemIndex, out SoundEffectInstance? oldInstance))
+                    {
+                        StopInstance(itemIndex, oldInstance);
+                    }
+                }
+
+                SoundEffectInstance instance = EnsureInstance(itemIndex, pan);
+                _instancePanSign[itemIndex] = newPanSign;
+
                 float distancePixels = offset.Length();
                 float distanceTiles = distancePixels / 16f;
                 float distanceFactor = 1f / (1f + (distanceTiles / Math.Max(1f, DistanceReferenceTiles)));
@@ -157,6 +182,7 @@ public sealed partial class InGameNarrationSystem
                     {
                         instance.Dispose();
                         _activeInstances.Remove(itemIndex);
+                        _instancePanSign.Remove(itemIndex);
                         global::ScreenReaderMod.ScreenReaderMod.Instance?.Logger.Debug($"[TreasureBagTone] Play failed: {inner.Message}");
                     }
                 }
@@ -171,7 +197,7 @@ public sealed partial class InGameNarrationSystem
             }
         }
 
-        private SoundEffectInstance EnsureInstance(int itemIndex)
+        private SoundEffectInstance EnsureInstance(int itemIndex, float pan)
         {
             if (_activeInstances.TryGetValue(itemIndex, out SoundEffectInstance? existing))
             {
@@ -183,42 +209,54 @@ public sealed partial class InGameNarrationSystem
                 _activeInstances.Remove(itemIndex);
             }
 
-            SoundEffect tone = EnsureTreasureBagTone();
+            WaveformType waveform = HearingModeHelper.GetWaveformForPan(pan);
+            SoundEffect tone = EnsureTreasureBagTone(waveform);
             SoundEffectInstance instance = tone.CreateInstance();
             instance.IsLooped = true;
             _activeInstances[itemIndex] = instance;
             return instance;
         }
 
-        private static SoundEffect EnsureTreasureBagTone()
+        private static SoundEffect EnsureTreasureBagTone(WaveformType waveform)
         {
-            if (_treasureBagTone is { IsDisposed: false })
+            if (waveform == WaveformType.Sine)
             {
-                return _treasureBagTone;
+                if (_treasureBagToneSine is { IsDisposed: false })
+                {
+                    return _treasureBagToneSine;
+                }
+
+                _treasureBagToneSine?.Dispose();
+                _treasureBagToneSine = CreateTreasureBagTone(WaveformType.Sine);
+                return _treasureBagToneSine;
             }
 
-            _treasureBagTone?.Dispose();
-            _treasureBagTone = CreateTreasureBagTone();
-            return _treasureBagTone;
+            // For alternate waveforms, check if the waveform type changed
+            if (_treasureBagToneAlt is { IsDisposed: false } && _lastAltWaveformType == waveform)
+            {
+                return _treasureBagToneAlt;
+            }
+
+            _treasureBagToneAlt?.Dispose();
+            _treasureBagToneAlt = CreateTreasureBagTone(waveform);
+            _lastAltWaveformType = waveform;
+            return _treasureBagToneAlt;
         }
 
-        private static SoundEffect CreateTreasureBagTone()
+        private static SoundEffect CreateTreasureBagTone(WaveformType waveform)
         {
-            const int samplesPerCycle = SampleRate / BaseFrequencyHz;
-            int sampleCount = samplesPerCycle * CyclesPerBuffer;
-            byte[] buffer = new byte[sampleCount * sizeof(short)];
+            // Use the factory to create a loopable tone
+            // Duration is set to be exactly one cycle for seamless looping
+            float frequency = BaseFrequencyHz;
+            float durationSeconds = (float)CyclesPerBuffer / frequency;
 
-            for (int i = 0; i < sampleCount; i++)
-            {
-                float sample = MathF.Sin(MathHelper.TwoPi * i / samplesPerCycle) * 0.32f;
-                short value = (short)Math.Clamp(sample * short.MaxValue, short.MinValue, short.MaxValue);
-
-                int index = i * 2;
-                buffer[index] = (byte)(value & 0xFF);
-                buffer[index + 1] = (byte)((value >> 8) & 0xFF);
-            }
-
-            return new SoundEffect(buffer, SampleRate, AudioChannels.Mono);
+            return SynthesizedSoundFactory.CreateTone(
+                frequency,
+                durationSeconds,
+                new ToneEnvelope(0f, 0f, false), // No envelope for looped tone
+                waveform,
+                gain: 0.32f,
+                sampleRate: SampleRate);
         }
 
         private void StopInstance(int itemIndex, SoundEffectInstance instance)
@@ -236,6 +274,7 @@ public sealed partial class InGameNarrationSystem
 
             instance.Dispose();
             _activeInstances.Remove(itemIndex);
+            _instancePanSign.Remove(itemIndex);
         }
 
         private void StopAllInstances()
@@ -258,6 +297,7 @@ public sealed partial class InGameNarrationSystem
 
                 _staleIndices.Clear();
                 _activeInstances.Clear();
+                _instancePanSign.Clear();
             }
 
             _currentFrameIndices.Clear();
